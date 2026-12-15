@@ -1,0 +1,14 @@
+[wokwi]
+version = 1
+# Estacion 1 = COORDINADOR (gateway): mide, recibe a las estaciones 2 y 3 por LoRa simulado
+# (MQTT), corre el autoencoder, sube a la nube y sirve el tablero web.
+# Las estaciones 2 y 3 tienen su propio wokwi.toml en wokwi/estacionN.
+# Para la traza de SystemView use wokwi/traza EN LUGAR de este (no ambos a la vez).
+# Compile antes: pio run -e estacion1_gateway
+firmware = '.pio/build/estacion1_gateway/wokwi.bin'
+elf = '.pio/build/estacion1_gateway/firmware.elf'
+
+# Tablero web del coordinador (puerto 80 del ESP32) en http://localhost:8180
+[[net.forward]]
+from = "localhost:8180"
+to = "target:80"

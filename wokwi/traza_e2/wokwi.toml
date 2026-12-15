@@ -1,0 +1,10 @@
+[wokwi]
+version = 1
+# Estacion 2 (remota) compilada con la traza de SystemView: entorno estacion2_traza.
+# Representa a las estaciones 2, 3 y 4 (mismo firmware). Usese EN LUGAR de la estacion 2
+# normal (no ambas a la vez: comparten el cliente MQTT).
+firmware = '../../.pio/build/estacion2_traza/wokwi.bin'
+elf = '../../.pio/build/estacion2_traza/firmware.elf'
+# Expone el puerto serie del ESP32 simulado en localhost:4001 (RFC2217) para capturar la traza
+# (el coordinador con traza usa el 4000: se pueden grabar los dos a la vez)
+rfc2217ServerPort = 4001

@@ -1,0 +1,13 @@
+[wokwi]
+version = 1
+# Gateway (estacion 1) compilado con la traza de SystemView: entorno estacion1_traza.
+# Usese EN LUGAR del gateway normal (no ambos a la vez: comparten el cliente MQTT).
+firmware = '../../.pio/build/estacion1_traza/wokwi.bin'
+elf = '../../.pio/build/estacion1_traza/firmware.elf'
+# Expone el puerto serie del ESP32 simulado en localhost:4000 (RFC2217) para capturar la traza
+rfc2217ServerPort = 4000
+
+# Tablero web tambien con la traza (no correr a la vez con el coordinador normal)
+[[net.forward]]
+from = "localhost:8180"
+to = "target:80"

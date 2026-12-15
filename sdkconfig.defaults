@@ -1,0 +1,13 @@
+# Opciones del proyecto (se aplican al crear sdkconfig.<entorno>; si cambia algo aqui,
+# borre el sdkconfig.<entorno> correspondiente para que se regenere).
+
+# Flash de 4 MB con la tabla de particiones del proyecto (programa de 3 MB)
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="particiones.csv"
+
+# Estadisticas de FreeRTOS: carga de cada nucleo, CPU y pila minima de cada tarea (latido)
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
+CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y

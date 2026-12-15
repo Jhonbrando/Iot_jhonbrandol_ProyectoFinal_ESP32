@@ -1,0 +1,415 @@
+/*
+ * Laboratorio: Nodo IoT con FreeRTOS y MQTT
+ * ESP32 - ESP-IDF 6.1 - componente espressif/mqtt - Wokwi
+ * Circuito: LED rojo GPIO2, LED verde GPIO4, boton GPIO15, potenciometro GPIO34
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/timers.h"
+#include "freertos/event_groups.h"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "driver/gptimer.h"
+#include "esp_adc/adc_oneshot.h"
+#include "nvs_flash.h"
+#include "esp_netif.h"
+#include "esp_event.h"
+#include "esp_wifi.h"
+#include "esp_system.h"
+#include "mqtt_client.h"
+
+#define ETAPA 5                       /* etapa del laboratorio (1 a 5) */
+
+/* ===================== Etapa 1: WiFi + MQTT ===================== */
+#define ID_EQUIPO "jhonbrandol"         /* <-- cambie por el de su equipo */
+#define BROKER    "mqtt://204.168.182.121"   /* broker del laboratorio, puerto 1883 */
+#define WIFI_SSID "Wokwi-GUEST"
+
+#define TEMA_TELEMETRIA  "lab/" ID_EQUIPO "/telemetria"
+#define TEMA_ESTADO      "lab/" ID_EQUIPO "/estado"
+#define TEMA_CONFIG      "lab/" ID_EQUIPO "/config"
+
+#define LED_ROJO   GPIO_NUM_2
+#define LED_VERDE  GPIO_NUM_4
+#define BOTON      GPIO_NUM_15
+
+#define BIT_CONECTADO BIT0       /* hay sesion MQTT con el broker */
+#define BIT_LATIDO    BIT1       /* etapa 4: es hora de publicar el latido */
+
+static EventGroupHandle_t eventos;
+static esp_mqtt_client_handle_t mqtt;
+
+static void config_recibida(const char *json, int largo);   /* etapa 4 */
+
+/* Corre en la tarea del cliente MQTT (mqtt_task), no en las suyas */
+static void mqtt_evento(void *arg, esp_event_base_t base, int32_t id, void *datos)
+{
+    esp_mqtt_event_handle_t e = datos;
+    if (id == MQTT_EVENT_CONNECTED) {
+        printf("mqtt: conectado al broker\n");
+        esp_mqtt_client_publish(mqtt, TEMA_ESTADO, "conectado", 0, 1, 1);
+        esp_mqtt_client_subscribe(mqtt, TEMA_CONFIG, 1);
+        xEventGroupSetBits(eventos, BIT_CONECTADO);
+    } else if (id == MQTT_EVENT_DISCONNECTED) {
+        printf("mqtt: desconectado, el cliente reintenta solo\n");
+        xEventGroupClearBits(eventos, BIT_CONECTADO);
+    } else if (id == MQTT_EVENT_DATA) {
+        printf("mqtt: llego %.*s = %.*s\n", e->topic_len, e->topic, e->data_len, e->data);
+        config_recibida(e->data, e->data_len);
+    }
+}
+
+static void mqtt_iniciar(void)
+{
+    esp_mqtt_client_config_t cfg = {
+        .broker.address.uri = BROKER,
+        .credentials.client_id = "nodo_" ID_EQUIPO,
+        .session.keepalive = 15,         /* s: si calla 1,5 x 15 s, el broker lo da por caido */
+        .session.last_will = {           /* lo publica el broker si el ESP32 desaparece */
+            .topic = TEMA_ESTADO, .msg = "desconectado", .qos = 1, .retain = 1,
+        },
+    };
+    mqtt = esp_mqtt_client_init(&cfg);
+    esp_mqtt_client_register_event(mqtt, ESP_EVENT_ANY_ID, mqtt_evento, NULL);
+}
+
+static void wifi_evento(void *arg, esp_event_base_t base, int32_t id, void *datos)
+{
+    static bool mqtt_arrancado = false;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        printf("wifi: desconectado, reintentando\n");
+        esp_wifi_connect();
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *ip = datos;
+        printf("wifi: IP " IPSTR "\n", IP2STR(&ip->ip_info.ip));
+        if (!mqtt_arrancado) {           /* la primera vez arranca el cliente MQTT */
+            esp_mqtt_client_start(mqtt);
+            mqtt_arrancado = true;
+        }
+    }
+}
+
+static void wifi_iniciar(void)
+{
+    ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_evento, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_evento, NULL));
+    wifi_config_t wc = { 0 };
+    strcpy((char *)wc.sta.ssid, WIFI_SSID);
+    wc.sta.channel = 6;
+    wc.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+    ESP_ERROR_CHECK(esp_wifi_start());
+}
+
+/* LED rojo: parpadea mientras no hay sesion MQTT, fijo cuando la hay */
+static void tarea_led(void *arg)
+{
+    int nivel = 0;
+    while (1) {
+        EventBits_t bits = xEventGroupWaitBits(eventos, BIT_CONECTADO, pdFALSE, pdFALSE,
+                                               pdMS_TO_TICKS(250));
+        if (bits & BIT_CONECTADO) {
+            gpio_set_level(LED_ROJO, 1);
+            vTaskDelay(pdMS_TO_TICKS(250));
+        } else {
+            gpio_set_level(LED_ROJO, nivel = !nivel);
+        }
+    }
+}
+
+/* ===================== Etapa 2: muestreo ===================== */
+static TaskHandle_t h_muestreo;
+static gptimer_handle_t temporizador;
+static adc_oneshot_unit_handle_t adc;
+
+static bool IRAM_ATTR al_alarma(gptimer_handle_t t, const gptimer_alarm_event_data_t *e, void *ctx)
+{
+    BaseType_t despertar = pdFALSE;
+    vTaskNotifyGiveFromISR(h_muestreo, &despertar);   /* despierta a tarea_muestreo */
+    return despertar == pdTRUE;
+}
+
+static void temporizador_periodo(int periodo_ms)       /* reloj de 1 MHz: 1 cuenta = 1 us */
+{
+    gptimer_alarm_config_t al = {
+        .alarm_count = (uint64_t)periodo_ms * 1000, .reload_count = 0,
+        .flags.auto_reload_on_alarm = true,
+    };
+    gptimer_set_raw_count(temporizador, 0);
+    gptimer_set_alarm_action(temporizador, &al);
+}
+
+static void perifericos_iniciar(void)
+{
+    /* ADC: potenciometro en GPIO34 */
+    adc_oneshot_unit_init_cfg_t ucfg = { .unit_id = ADC_UNIT_1 };
+    adc_oneshot_new_unit(&ucfg, &adc);
+    adc_oneshot_chan_cfg_t ccfg = { .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_12 };
+    adc_oneshot_config_channel(adc, ADC_CHANNEL_6, &ccfg);
+
+    /* LEDC: PWM de 5 kHz y 10 bits en el LED verde */
+    ledc_timer_config_t t = {
+        .speed_mode = LEDC_LOW_SPEED_MODE, .timer_num = LEDC_TIMER_0,
+        .duty_resolution = LEDC_TIMER_10_BIT, .freq_hz = 5000, .clk_cfg = LEDC_AUTO_CLK,
+    };
+    ledc_timer_config(&t);
+    ledc_channel_config_t c = {
+        .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
+        .gpio_num = LED_VERDE, .duty = 0, .hpoint = 0,
+    };
+    ledc_channel_config(&c);
+
+    /* GPTimer: alarma periodica que avisa a tarea_muestreo */
+    gptimer_config_t tc = { .clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP,
+                            .resolution_hz = 1000000 };
+    gptimer_new_timer(&tc, &temporizador);
+    gptimer_event_callbacks_t cbs = { .on_alarm = al_alarma };
+    gptimer_register_event_callbacks(temporizador, &cbs, NULL);
+    temporizador_periodo(2000);
+    gptimer_enable(temporizador);
+    gptimer_start(temporizador);
+}
+
+/* ===================== Etapa 3: cola de mensajes ===================== */
+typedef enum { MSG_MUESTRA, MSG_BOTON } tipo_t;
+
+typedef struct {
+    tipo_t   tipo;
+    uint32_t numero;        /* consecutivo de la muestra o de la pulsacion */
+    int      valor;         /* lectura en % (solo MSG_MUESTRA) */
+    bool     alarma;        /* valor >= umbral (solo MSG_MUESTRA) */
+    uint32_t tiempo_ms;     /* ms desde el arranque */
+} mensaje_t;
+
+static QueueHandle_t cola;
+static uint32_t perdidas;   /* muestras descartadas por cola llena */
+
+/* ===================== Etapa 4: configuracion remota y latido ===================== */
+typedef struct {
+    int  version;
+    int  periodo_ms;
+    int  umbral;            /* % */
+    char mensaje[41];
+} config_t;
+
+static config_t config = { .version = 0, .periodo_ms = 2000, .umbral = 80 };
+static SemaphoreHandle_t mutex_config;
+
+/* Busca "clave":<entero> en un JSON sencillo (texto terminado en '\0') */
+static bool leer_entero(const char *json, const char *clave, int *valor)
+{
+    char patron[24];
+    snprintf(patron, sizeof(patron), "\"%s\":", clave);
+    const char *p = strstr(json, patron);
+    if (!p) return false;
+    *valor = atoi(p + strlen(patron));
+    return true;
+}
+
+/* Busca "clave":"<texto>" en un JSON sencillo */
+static bool leer_texto(const char *json, const char *clave, char *destino, size_t max)
+{
+    char patron[24];
+    snprintf(patron, sizeof(patron), "\"%s\":", clave);
+    const char *p = strstr(json, patron);
+    if (!p) return false;
+    p = strchr(p + strlen(patron), '"');
+    if (!p) return false;
+    p++;
+    size_t n = 0;
+    while (p[n] && p[n] != '"' && n < max - 1) {
+        destino[n] = p[n];
+        n++;
+    }
+    destino[n] = '\0';
+    return true;
+}
+
+static int limitar(int v, int minimo, int maximo)
+{
+    return v < minimo ? minimo : (v > maximo ? maximo : v);
+}
+
+/* La llama mqtt_evento (tarea mqtt_task) cuando llega lab/ID/config */
+static void config_recibida(const char *datos, int largo)
+{
+    char json[160];
+    if (largo <= 0 || largo >= (int)sizeof(json)) {
+        printf("config: vacia o demasiado larga, se ignora\n");
+        return;
+    }
+    memcpy(json, datos, largo);
+    json[largo] = '\0';                      /* MQTT no termina los datos en '\0' */
+
+    config_t nueva = config;                 /* lo que no venga se conserva */
+    if (!leer_entero(json, "version", &nueva.version) ||
+        !leer_entero(json, "periodo_ms", &nueva.periodo_ms) ||
+        !leer_entero(json, "umbral", &nueva.umbral)) {
+        printf("config: ilegible, se ignora\n");
+        return;
+    }
+    leer_texto(json, "mensaje", nueva.mensaje, sizeof(nueva.mensaje));
+    nueva.periodo_ms = limitar(nueva.periodo_ms, 200, 10000);   /* cualquiera puede publicar: validar */
+    nueva.umbral = limitar(nueva.umbral, 0, 100);
+
+    bool cambia_periodo = (nueva.periodo_ms != config.periodo_ms);
+    xSemaphoreTake(mutex_config, portMAX_DELAY);
+    config = nueva;                          /* seccion critica: copia completa */
+    xSemaphoreGive(mutex_config);
+    if (cambia_periodo) {
+        temporizador_periodo(nueva.periodo_ms);
+    }
+    printf("config v%d -> periodo %d ms, umbral %d %%, mensaje \"%s\"\n",
+           nueva.version, nueva.periodo_ms, nueva.umbral, nueva.mensaje);
+}
+
+static void al_vencer_latido(TimerHandle_t t)       /* corre en la tarea Tmr Svc: no bloquear */
+{
+    xEventGroupSetBits(eventos, BIT_LATIDO);
+}
+
+static void tarea_muestreo(void *arg)
+{
+    int lectura;
+    uint32_t numero = 0;
+    bool alarma_antes = false;
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);          /* bloqueada hasta la alarma del GPTimer */
+        adc_oneshot_read(adc, ADC_CHANNEL_6, &lectura);   /* 0..4095 */
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, lectura / 4);
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+        int porcentaje = lectura * 100 / 4095;
+        numero++;
+        mensaje_t m = { .tipo = MSG_MUESTRA, .numero = numero, .valor = porcentaje,
+                        .tiempo_ms = xTaskGetTickCount() * portTICK_PERIOD_MS };
+        xSemaphoreTake(mutex_config, portMAX_DELAY);
+        m.alarma = (porcentaje >= config.umbral);
+        xSemaphoreGive(mutex_config);
+        if (m.alarma != alarma_antes) {
+            printf("muestreo: %s (%d %%)\n", m.alarma ? "ALARMA" : "normal", porcentaje);
+            alarma_antes = m.alarma;
+        }
+        if (xQueueSend(cola, &m, 0) != pdTRUE) {          /* no espera: si esta llena, se pierde */
+            perdidas++;
+            printf("muestreo: cola llena, muestra %lu perdida\n", (unsigned long)numero);
+        }
+    }
+}
+
+/* ===================== Etapa 5: boton ===================== */
+static SemaphoreHandle_t sem_boton;
+
+static void IRAM_ATTR isr_boton(void *arg)
+{
+    BaseType_t despertar = pdFALSE;
+    xSemaphoreGiveFromISR(sem_boton, &despertar);
+    portYIELD_FROM_ISR(despertar);
+}
+
+static void tarea_boton(void *arg)
+{
+    uint32_t pulsaciones = 0;
+    while (1) {
+        xSemaphoreTake(sem_boton, portMAX_DELAY);       /* bloqueada hasta la interrupcion */
+        vTaskDelay(pdMS_TO_TICKS(50));                  /* antirrebote: deja pasar 50 ms */
+        if (gpio_get_level(BOTON) != 0) {
+            continue;                                   /* fue un rebote: ya no esta pulsado */
+        }
+        mensaje_t m = { .tipo = MSG_BOTON, .numero = ++pulsaciones,
+                        .tiempo_ms = xTaskGetTickCount() * portTICK_PERIOD_MS };
+        xQueueSendToFront(cola, &m, pdMS_TO_TICKS(1000));   /* se adelanta a las muestras */
+        printf("boton: pulsacion %lu\n", (unsigned long)pulsaciones);
+    }
+}
+
+static void boton_iniciar(void)
+{
+    sem_boton = xSemaphoreCreateBinary();
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << BOTON, .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE, .intr_type = GPIO_INTR_NEGEDGE,
+    };
+    gpio_config(&io);
+    gpio_install_isr_service(0);
+    gpio_isr_handler_add(BOTON, isr_boton, NULL);
+}
+
+/* ===================== Tarea de red ===================== */
+static void publicar(const mensaje_t *m)
+{
+    char json[128];
+    if (m->tipo == MSG_MUESTRA) {
+        snprintf(json, sizeof(json),
+                 "{\"tipo\":\"muestra\",\"n\":%lu,\"valor\":%d,\"alarma\":%s,\"t_ms\":%lu}",
+                 (unsigned long)m->numero, m->valor, m->alarma ? "true" : "false",
+                 (unsigned long)m->tiempo_ms);
+    } else {
+        snprintf(json, sizeof(json), "{\"tipo\":\"boton\",\"n\":%lu,\"t_ms\":%lu}",
+                 (unsigned long)m->numero, (unsigned long)m->tiempo_ms);
+    }
+    int id = esp_mqtt_client_publish(mqtt, TEMA_TELEMETRIA, json, 0, 0, 0);   /* QoS 0 */
+    if (m->tipo == MSG_MUESTRA) {
+        printf("red: muestra %lu (%d %%) -> %s | en cola %u\n", (unsigned long)m->numero,
+               m->valor, id >= 0 ? "publicada" : "ERROR", (unsigned)uxQueueMessagesWaiting(cola));
+    } else {
+        printf("red: BOTON %lu -> %s\n", (unsigned long)m->numero, id >= 0 ? "publicado" : "ERROR");
+    }
+}
+
+static void tarea_red(void *arg)
+{
+    mensaje_t m;
+    while (1) {
+        /* Espera un mensaje como maximo 1 s: asi tambien revisa los bits aunque no lleguen */
+        bool hay = (xQueueReceive(cola, &m, pdMS_TO_TICKS(1000)) == pdTRUE);
+        xEventGroupWaitBits(eventos, BIT_CONECTADO, pdFALSE, pdFALSE, portMAX_DELAY);
+        if (hay) {
+            publicar(&m);
+        }
+        /* xEventGroupClearBits devuelve los bits que habia ANTES de borrarlos */
+        if (xEventGroupClearBits(eventos, BIT_LATIDO) & BIT_LATIDO) {
+            char json[128];
+            snprintf(json, sizeof(json),
+                     "{\"tipo\":\"latido\",\"heap\":%lu,\"pila_red\":%u,\"perdidas\":%lu}",
+                     (unsigned long)esp_get_free_heap_size(),
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned long)perdidas);
+            esp_mqtt_client_publish(mqtt, TEMA_TELEMETRIA, json, 0, 0, 0);
+            printf("red: latido %s\n", json);
+        }
+    }
+}
+
+void app_main(void)
+{
+    printf("Laboratorio Nodo IoT (MQTT), etapa %d, equipo %s -- E5 orden invertido\n", ETAPA, ID_EQUIPO);
+    /* printf("Laboratorio Nodo IoT (MQTT), etapa %d, equipo %s\n", ETAPA, ID_EQUIPO);*/
+    gpio_reset_pin(LED_ROJO);
+    gpio_set_direction(LED_ROJO, GPIO_MODE_OUTPUT);
+    eventos = xEventGroupCreate();
+    cola = xQueueCreate(10, sizeof(mensaje_t));
+    mutex_config = xSemaphoreCreateMutex();
+    xTimerStart(xTimerCreate("latido", pdMS_TO_TICKS(10000), pdTRUE, NULL, al_vencer_latido), 0);
+
+    xTaskCreate(tarea_led, "led", 2048, NULL, 2, NULL);
+    xTaskCreate(tarea_red, "red", 4096, NULL, 3, NULL);
+    xTaskCreate(tarea_muestreo, "muestreo", 3072, NULL, 4, &h_muestreo);
+    perifericos_iniciar();                /* despues de crear la tarea: la ISR la usa */
+    boton_iniciar();                      /* antes: la tarea usa el semaforo en cuanto nace */ 
+    xTaskCreate(tarea_boton, "boton", 2048, NULL, 5, NULL);
+    mqtt_iniciar();
+    wifi_iniciar();
+}

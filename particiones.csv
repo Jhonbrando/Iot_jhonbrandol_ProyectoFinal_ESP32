@@ -1,0 +1,6 @@
+# Flash de 4 MB. El programa crecio (IA, microSD, PCNT) y ya no cabia en la
+# particion de 1 MB que trae ESP-IDF por defecto: se le dan 3 MB.
+# Name,   Type, SubType, Offset,  Size
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x300000,

@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Red de estaciones meteorológicas</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --fondo:#f4f6f8; --tarjeta:#fff; --texto:#1f2933; --suave:#616e7c; --borde:#e4e7eb;
+          --e1:#2563eb; --e2:#ea580c; --e3:#16a34a; --e4:#9333ea; --ok:#15803d; --mal:#b91c1c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+         background:var(--fondo); color:var(--texto); }
+  header { padding:20px 24px 8px; }
+  h1 { margin:0; font-size:22px; }
+  .sub { color:var(--suave); font-size:14px; margin-top:4px; }
+  main { padding:12px 24px 32px; max-width:1400px; margin:0 auto; }
+  .fila { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); align-items:start; }
+  .tarjeta { background:var(--tarjeta); border:1px solid var(--borde); border-radius:10px; padding:16px; }
+  .est h2 { margin:0 0 4px; font-size:17px; display:flex; align-items:center; gap:8px; }
+  .punto { width:12px; height:12px; border-radius:50%; display:inline-block; }
+  .pill { font-size:12px; padding:2px 8px; border-radius:999px; margin-left:auto; font-weight:600; }
+  .pill.ok { background:#dcfce7; color:var(--ok); } .pill.mal { background:#fee2e2; color:var(--mal); }
+  .pill.nada { background:#e4e7eb; color:var(--suave); }
+  .meta { color:var(--suave); font-size:12px; margin-bottom:10px; }
+  .valores { display:grid; grid-template-columns:1fr 1fr; gap:8px 16px; }
+  .valores div { font-size:13px; color:var(--suave); }
+  .valores b { display:block; font-size:20px; color:var(--texto); font-variant-numeric:tabular-nums; }
+  .alarma b { color:var(--mal); }
+  .graficas { margin-top:16px; display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); }
+  .graficas h3 { margin:0 0 8px; font-size:15px; }
+  .lienzo { position:relative; height:240px; }
+  #aviso { display:none; margin:0 0 12px; padding:10px 14px; border-radius:8px;
+           background:#fee2e2; color:var(--mal); font-size:14px; }
+  /* Diagnostico de sensores (IA) */
+  .seccion { margin:0 0 10px; font-size:16px; }
+  #diagnostico { margin-bottom:16px; }
+  .diag { border-left:6px solid var(--borde); }
+  .diag.ok { border-left-color:var(--ok); } .diag.vigilar { border-left-color:#d97706; }
+  .diag.falla { border-left-color:var(--mal); background:#fffafa; }
+  .diag h3 { margin:0 0 6px; font-size:15px; display:flex; gap:8px; align-items:center; }
+  .diag .estado { font-size:12px; padding:2px 8px; border-radius:999px; font-weight:600; margin-left:auto; }
+  .diag.ok .estado { background:#dcfce7; color:var(--ok); }
+  .diag.vigilar .estado { background:#fef3c7; color:#92400e; }
+  .diag.falla .estado { background:#fee2e2; color:var(--mal); }
+  .diag p { margin:6px 0; font-size:14px; }
+  .diag ul { margin:6px 0 0; padding-left:20px; font-size:13px; }
+  .diag li { margin:3px 0; }
+  .barras { display:grid; grid-template-columns:88px 1fr 40px; gap:4px 8px; align-items:center;
+            font-size:12px; color:var(--suave); margin:8px 0; }
+  .barra { height:8px; background:#e4e7eb; border-radius:4px; overflow:hidden; }
+  .barra i { display:block; height:100%; background:var(--mal); }
+  .ia { font-size:13px; color:var(--suave); }
+  .ia b { color:var(--texto); }
+  button { font:inherit; font-size:13px; padding:6px 12px; border-radius:6px; border:1px solid var(--borde);
+           background:#fff; cursor:pointer; }
+  button:hover { background:#f1f5f9; }
+  @media (max-width:520px) { .graficas { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Red de estaciones meteorológicas · LoRa + MQTT</h1>
+  <div class="sub" id="sub">Gateway: estación 1 · actualizando…</div>
+</header>
+<main>
+  <div id="aviso"></div>
+  <h2 class="seccion">Diagnóstico de sensores (IA en el coordinador)</h2>
+  <div class="fila" id="diagnostico"></div>
+  <div class="fila" id="tarjetas"></div>
+  <div class="graficas" id="graficas"></div>
+</main>
+<script>
+const COLOR = { 1: getComputedStyle(document.documentElement).getPropertyValue('--e1').trim(),
+                2: getComputedStyle(document.documentElement).getPropertyValue('--e2').trim(),
+                3: getComputedStyle(document.documentElement).getPropertyValue('--e3').trim(),
+                4: getComputedStyle(document.documentElement).getPropertyValue('--e4').trim() };
+const ESTACIONES = [1, 2, 3, 4];   // coordinador (1) + remotas
+// Columnas de cada punto del historial:
+// [t_ms, temp, hum, temp_suelo, luz, aire, lluvia_mm, anomalia, causa, puntaje]
+const SERIES = [
+  { col:1, titulo:'Temperatura del aire (DHT22)', u:'°C', causa:0 },
+  { col:2, titulo:'Humedad del aire (DHT22)', u:'%', causa:1 },
+  { col:3, titulo:'Temperatura del suelo (DS18B20)', u:'°C', causa:2 },
+  { col:4, titulo:'Luz (LDR)', u:'lux', causa:3 },
+  { col:5, titulo:'Calidad del aire (MQ-2)', u:'%' },
+  { col:6, titulo:'Lluvia acumulada (pluviómetro)', u:'mm' },
+];
+const ROJO = getComputedStyle(document.documentElement).getPropertyValue('--mal').trim();
+
+// Sensor sospechoso segun la IA (causa) -> que revisar. Pensado para una estacion en Tumaco.
+const CAUSAS = {
+  0: { sensor:'DHT22 · temperatura del aire', falla:'La temperatura no cuadra con la humedad, la luz y el suelo del momento.',
+       posibles:['Sensor al sol directo o sin abrigo meteorológico (marca de más al mediodía).',
+                 'Fuente de calor cercana (caja eléctrica, techo de zinc, pared).',
+                 'Sensor degradado o falso contacto en el cable.'],
+       hacer:['Verificar que el DHT22 esté a la sombra, dentro de su abrigo ventilado, a 1,5–2 m del suelo.',
+              'Comparar con un termómetro de referencia.',
+              'Revisar el cable, los conectores y la alimentación de 3,3 V.',
+              'Si sigue igual por más de un día, reemplazar el DHT22.'] },
+  1: { sensor:'DHT22 · humedad del aire', falla:'La humedad no es coherente con la temperatura y la hora.',
+       posibles:['Agua o condensación dentro del sensor (muy común en Tumaco).',
+                 'Sensor saturado tras un aguacero: tarda horas en recuperarse.',
+                 'Suciedad, hongos o salitre sobre el sensor.'],
+       hacer:['Revisar que el abrigo proteja de la lluvia directa y deje circular el aire.',
+              'Secar y ventilar el sensor; limpiar el salitre con cuidado.',
+              'Comparar con un higrómetro de referencia.',
+              'Si sigue igual por más de 24 h, reemplazar el DHT22.'] },
+  2: { sensor:'DS18B20 · temperatura del suelo', falla:'La temperatura del suelo no cuadra con el clima del aire.',
+       posibles:['La sonda quedó desenterrada o al aire (por lluvia, animales o labores).',
+                 'Agua en el conector o cable dañado.',
+                 'Falla en la resistencia de 4,7 kΩ del bus 1-Wire.'],
+       hacer:['Verificar que la sonda esté enterrada a 5–7 cm y tapada.',
+              'Revisar y sellar el conector (cinta autofundente o termoencogible).',
+              'Medir la continuidad del cable y la resistencia de 4,7 kΩ.'] },
+  3: { sensor:'LDR · luz', falla:'La luz no corresponde a la hora ni a la temperatura.',
+       posibles:['LDR sucio (barro, hojas, algas, salitre) o tapado por una rama.',
+                 'Luz artificial de noche o reflejos directos.',
+                 'Cable o divisor de voltaje dañado.'],
+       hacer:['Limpiar el LDR y su cubierta.',
+              'Revisar sombras nuevas y la orientación del sensor.',
+              'Medir el voltaje del divisor en el pin 34.',
+              'Nota: en fallas de luz la IA a veces señala otra variable; revise también la luz.'] },
+  4: { sensor:'DHT22 sin respuesta', falla:'El sensor de aire no contestó (no hay dato).',
+       posibles:['Cable desconectado o roto.', 'Sin alimentación.', 'Sensor dañado.'],
+       hacer:['Revisar el cable del DHT22 al pin 4 y la alimentación.', 'Reemplazar el sensor si no responde.'] },
+  5: { sensor:'DS18B20 sin respuesta', falla:'La sonda de suelo no contestó (no hay dato).',
+       posibles:['Cable roto o conector mojado.', 'Falta la resistencia de 4,7 kΩ.', 'Sonda dañada.'],
+       hacer:['Revisar el cable al pin 13 y la resistencia de 4,7 kΩ.', 'Reemplazar la sonda si no responde.'] },
+  6: { sensor:'DHT22 y DS18B20 sin respuesta', falla:'Ninguno de los dos sensores contestó.',
+       posibles:['Falla de alimentación o de tierra común.', 'Conector principal suelto.'],
+       hacer:['Revisar la alimentación de 3,3 V y la tierra de la estación.', 'Revisar el conector de los sensores.'] },
+};
+const VARIABLES = ['Temp. aire', 'Humedad', 'Temp. suelo', 'Luz'];
+const VENTANA = 15;          // ultimas mediciones que se revisan por estacion
+const graficas = [];
+const hayChart = typeof Chart !== 'undefined';
+
+function hora(ms) { return new Date(ms).toLocaleTimeString('es-CO', { hour12:false }); }
+function fmt(v, d) { return (v === null || v === undefined) ? '—' : Number(v).toFixed(d); }
+// Valor con unidad; si el sensor no respondio (null) solo muestra la raya
+function val(u, i, d, unidad) {
+  return (!u || u[i] === null || u[i] === undefined) ? '—' : Number(u[i]).toFixed(d) + ' ' + unidad;
+}
+
+function crearGraficas() {
+  const cont = document.getElementById('graficas');
+  for (const s of SERIES) {
+    const t = document.createElement('div');
+    t.className = 'tarjeta';
+    t.innerHTML = `<h3>${s.titulo} <span style="color:var(--suave);font-weight:400">(${s.u})</span></h3>
+                   <div class="lienzo"><canvas></canvas></div>`;
+    cont.appendChild(t);
+    if (!hayChart) continue;
+    graficas.push({ s, chart: new Chart(t.querySelector('canvas'), {
+      type: 'line',
+      data: { datasets: ESTACIONES.map(id => ({
+        label: 'Estación ' + id, data: [], borderColor: COLOR[id], backgroundColor: COLOR[id],
+        borderWidth: 2, tension: 0.25, spanGaps: false,
+        // punto anomalo: rojo; mas grande si la IA sospecha justo de esta variable
+        pointBackgroundColor: c => c.raw && c.raw.a ? ROJO : COLOR[id],
+        pointBorderColor: c => c.raw && c.raw.a ? ROJO : COLOR[id],
+        pointRadius: c => !c.raw || !c.raw.a ? 2 : (c.raw.c === s.causa ? 6 : 4) })) },
+      options: {
+        animation: false, maintainAspectRatio: false, parsing: false,
+        interaction: { mode: 'nearest', intersect: false },
+        scales: {
+          x: { type: 'linear', ticks: { callback: v => hora(v), maxTicksLimit: 6 } },
+          y: { title: { display: true, text: s.u } } },
+        plugins: { legend: { position: 'bottom' },
+                   tooltip: { callbacks: { title: it => hora(it[0].parsed.x),
+                     label: it => `${it.dataset.label}: ${fmt(it.parsed.y, 1)} ${s.u}`
+                       + (it.raw.a ? ` · ANOMALÍA (sospecha: ${CAUSAS[it.raw.c] ? CAUSAS[it.raw.c].sensor : '?'})` : '') } } } } }) });
+  }
+  if (!hayChart) aviso('No se pudo cargar Chart.js (¿el navegador tiene internet?). Se muestran solo los valores.');
+}
+
+function aviso(txt) {
+  const a = document.getElementById('aviso');
+  a.style.display = txt ? 'block' : 'none';
+  a.textContent = txt || '';
+}
+
+function tarjetas(d) {
+  const limite = 3 * d.periodo_ms + 10000;
+  document.getElementById('tarjetas').innerHTML = d.estaciones.map(e => {
+    const u = e.hist.length ? e.hist[e.hist.length - 1] : null;
+    const hace = d.ahora_ms - e.ult_ms;
+    const estado = !e.visto ? ['nada', 'sin datos'] : hace < limite ? ['ok', 'en línea'] : ['mal', 'sin señal'];
+    const alarma = u && u[5] >= d.umbral_aire;
+    return `<div class="tarjeta est">
+      <h2><span class="punto" style="background:${COLOR[e.id]}"></span>Estación ${e.id}
+        ${e.gateway ? '<span style="font-size:12px;color:var(--suave);font-weight:400">gateway</span>' : ''}
+        <span class="pill ${estado[0]}">${estado[1]}</span></h2>
+      <div class="meta">${e.visto ? `vía ${e.via} · trama #${e.seq} · hace ${Math.round(hace / 1000)} s`
+                                   + (e.rssi !== null ? ` · RSSI ${e.rssi} dBm` : '') : 'todavía no ha transmitido'}</div>
+      <div class="valores">
+        <div>Temp. aire<b>${val(u, 1, 1, '°C')}</b></div>
+        <div>Humedad<b>${val(u, 2, 1, '%')}</b></div>
+        <div>Temp. suelo<b>${val(u, 3, 1, '°C')}</b></div>
+        <div>Luz<b>${val(u, 4, 0, 'lx')}</b></div>
+        <div class="${alarma ? 'alarma' : ''}">Calidad aire${alarma ? ' · ALARMA' : ''}<b>${val(u, 5, 0, '%')}</b></div>
+        <div>Lluvia<b>${val(u, 6, 2, 'mm')}</b></div>
+      </div></div>`;
+  }).join('');
+  // coordinador viene cuando la pagina la sirve coordinador.py o tablero.py (Raspberry Pi);
+  // si la sirve la ESP32 gateway (version anterior) no viene.
+  const quien = d.coordinador ? `Coordinador: ${d.coordinador}` : 'Gateway: estación 1';
+  document.getElementById('sub').textContent =
+    `${quien} · periodo ${d.periodo_ms / 1000} s · umbral de aire ${d.umbral_aire} % · actualizado ${hora(Date.now())}`;
+}
+
+function actualizarGraficas(d) {
+  const desfase = Date.now() - d.ahora_ms;   // reloj del servidor -> hora del navegador
+  for (const g of graficas) {
+    d.estaciones.forEach(e => {
+      const ds = g.chart.data.datasets[ESTACIONES.indexOf(e.id)];
+      if (!ds) return;                         // estacion que el panel no conoce
+      ds.data = e.hist.map(p => ({ x: desfase + p[0], y: p[g.s.col], a: p[7] === 1, c: p[8] }));
+    });
+    g.chart.update();
+  }
+}
+
+// Diagnostico por estacion: revisa las ultimas VENTANA mediciones.
+//   0 anomalias -> sensores OK; 1-3 -> evento aislado (vigilar); 4 o mas -> falla probable
+function diagnostico(d) {
+  const html = d.estaciones.map(e => {
+    const ult = e.hist.slice(-VENTANA);
+    const anom = ult.filter(p => p[7] === 1);
+    if (!e.visto) return `<div class="tarjeta diag"><h3>Estación ${e.id}<span class="estado">sin datos</span></h3></div>`;
+    if (!anom.length) {
+      return `<div class="tarjeta diag ok"><h3><span class="punto" style="background:${COLOR[e.id]}"></span>
+        Estación ${e.id}<span class="estado">sensores OK</span></h3>
+        <p class="ia">Las últimas ${ult.length} mediciones son coherentes con el clima de Tumaco.
+        ${e.diag && e.diag.n_anom ? `Anomalías desde el arranque: ${e.diag.n_anom} de ${e.diag.n_total}.` : ''}</p></div>`;
+    }
+    // causa mas repetida en la ventana
+    const cuenta = {};
+    anom.forEach(p => { cuenta[p[8]] = (cuenta[p[8]] || 0) + 1; });
+    const causa = Number(Object.keys(cuenta).sort((a, b) => cuenta[b] - cuenta[a])[0]);
+    const info = CAUSAS[causa] || { sensor:'desconocido', falla:'', posibles:[], hacer:[] };
+    const falla = anom.length >= 4;
+    const clase = falla ? 'falla' : 'vigilar';
+    const titulo = falla ? 'revisar sensor' : 'vigilar';
+    const hace = Math.round((d.ahora_ms - e.diag.ult_ms) / 1000);
+    const barras = causa <= 3 && e.diag ? `<div class="barras">${VARIABLES.map((v, i) =>
+        `<span>${v}</span><div class="barra"><i style="width:${e.diag.aporte[i]}%"></i></div><span>${e.diag.aporte[i]} %</span>`).join('')}</div>` : '';
+    return `<div class="tarjeta diag ${clase}"><h3><span class="punto" style="background:${COLOR[e.id]}"></span>
+      Estación ${e.id}<span class="estado">${titulo}</span></h3>
+      <p><b>Sensor sospechoso:</b> ${info.sensor}</p>
+      <p class="ia">${anom.length} de las últimas ${ult.length} mediciones anómalas · última hace ${hace} s
+        · puntaje ${fmt(e.diag.puntaje, 3)} (umbral ${fmt(d.ia && d.ia.umbral, 3)})</p>
+      ${barras ? '<p class="ia">Aporte de cada variable al error de la IA:</p>' + barras : ''}
+      <p>${info.falla} ${falla ? '<b>Se repite: es probable una falla del sensor.</b>'
+                              : 'Puede ser un evento real (aguacero, ráfaga) o el inicio de una falla.'}</p>
+      <p class="ia"><b>Posibles causas</b></p><ul>${info.posibles.map(x => `<li>${x}</li>`).join('')}</ul>
+      <p class="ia"><b>Qué hacer</b></p><ul>${info.hacer.map(x => `<li>${x}</li>`).join('')}</ul></div>`;
+  }).join('');
+  document.getElementById('diagnostico').innerHTML = html + tarjetaIA(d);
+}
+
+// Estado del modelo de IA y del re-entrenamiento en el ESP32
+let reent = null;
+function tarjetaIA(d) {
+  const ia = d.ia || {};
+  let txt = 'Todavía no se ha re-entrenado.';
+  if (reent && reent.ultimo && reent.ultimo.hecho) {
+    const u = reent.ultimo;
+    txt = `Último re-entreno: ${u.muestras} mediciones (${u.fuente}), ${u.entreno_ms} ms ·
+           falsas alarmas ${fmt(100 * u.falsas_antes, 2)} % → ${fmt(100 * u.falsas_despues, 2)} % ·
+           detecta ${fmt(100 * u.deteccion, 1)} % de fallas · <b>${u.adoptado ? 'adoptado' : 'se conservó el anterior'}</b>`;
+  }
+  return `<div class="tarjeta diag"><h3>Modelo de IA (autoencoder)<span class="estado" style="background:#e0e7ff;color:#3730a3">v${ia.version ?? '?'}</span></h3>
+    <p class="ia">Umbral de anomalía: <b>${fmt(ia.umbral, 4)}</b>
+      ${reent ? ` · re-entrenos: <b>${reent.intentos}</b> (adoptados ${reent.adoptados})` : ''}</p>
+    <p class="ia">${txt}</p>
+    <button onclick="reentrenar(this)">Re-entrenar ahora</button></div>`;
+}
+
+async function leerReentreno(pedir) {
+  try {
+    const r = await fetch('/api/reentreno' + (pedir ? '?ya=1' : ''), { cache: 'no-store' });
+    if (r.ok) reent = await r.json();
+  } catch (err) { /* el tablero sigue sin este dato */ }
+}
+
+async function reentrenar(b) {
+  b.disabled = true;
+  b.textContent = 'Re-entrenando en el ESP32…';
+  await leerReentreno(true);
+  setTimeout(async () => { await leerReentreno(false); ciclo(); }, 15000);
+}
+
+async function ciclo() {
+  try {
+    const r = await fetch('/api/datos', { cache: 'no-store' });
+    const d = await r.json();
+    if (hayChart) aviso('');
+    diagnostico(d);
+    tarjetas(d);
+    actualizarGraficas(d);
+  } catch (err) {
+    aviso('Sin conexión con el coordinador. ¿Está corriendo coordinador.py?');
+  }
+}
+
+crearGraficas();
+leerReentreno(false).then(ciclo);
+setInterval(ciclo, 3000);
+setInterval(() => leerReentreno(false), 15000);
+</script>
+</body>
+</html>

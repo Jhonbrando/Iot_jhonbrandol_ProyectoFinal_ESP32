@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "author": "Jhon Brandol - Proyecto final (coordinador ESP32)",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+    {
+      "type": "wokwi-dht22", "id": "dht", "top": -110, "left": 180,
+      "attrs": { "temperature": "24", "humidity": "80" }
+    },
+    {
+      "type": "wokwi-ds18b20", "id": "ds", "top": -100, "left": -150,
+      "attrs": { "temperature": "23" }
+    },
+    { "type": "wokwi-photoresistor-sensor", "id": "ldr", "top": 40, "left": -320, "attrs": {} },
+    { "type": "wokwi-gas-sensor", "id": "mq2", "top": 170, "left": -320, "attrs": {} },
+    {
+      "type": "wokwi-pushbutton", "id": "pluvio", "top": 220, "left": 220,
+      "attrs": { "color": "blue", "label": "Pluviometro GPIO27", "bounce": "0" }
+    },
+    { "type": "wokwi-microsd-card", "id": "sd", "top": 40, "left": 330, "attrs": {} },
+    { "type": "wokwi-led", "id": "led", "top": 210, "left": -110, "attrs": { "color": "red", "label": "Estado" } },
+    {
+      "type": "wokwi-resistor", "id": "r_led", "top": 280, "left": -140, "rotate": 90,
+      "attrs": { "value": "220" }
+    }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+    [ "dht:VCC", "esp:3V3", "red", [] ],
+    [ "dht:SDA", "esp:4", "green", [] ],
+    [ "dht:GND", "esp:GND.2", "black", [] ],
+    [ "ds:VCC", "esp:3V3", "red", [] ],
+    [ "ds:DQ", "esp:13", "yellow", [] ],
+    [ "ds:GND", "esp:GND.1", "black", [] ],
+    [ "ldr:VCC", "esp:3V3", "red", [] ],
+    [ "ldr:AO", "esp:34", "orange", [] ],
+    [ "ldr:GND", "esp:GND.1", "black", [] ],
+    [ "mq2:VCC", "esp:3V3", "red", [] ],
+    [ "mq2:AOUT", "esp:35", "purple", [] ],
+    [ "mq2:GND", "esp:GND.1", "black", [] ],
+    [ "esp:27", "pluvio:1.l", "blue", [] ],
+    [ "pluvio:2.r", "esp:GND.3", "black", [] ],
+    [ "sd:VCC", "esp:3V3", "red", [] ],
+    [ "sd:GND", "esp:GND.2", "black", [] ],
+    [ "sd:SCK", "esp:18", "orange", [] ],
+    [ "sd:DO", "esp:19", "magenta", [] ],
+    [ "sd:DI", "esp:23", "blue", [] ],
+    [ "sd:CS", "esp:17", "gold", [] ],
+    [ "esp:32", "led:A", "red", [] ],
+    [ "led:C", "r_led:1", "black", [] ],
+    [ "r_led:2", "esp:GND.1", "black", [] ],
+    [ "esp:25", "esp:33", "gray", [] ]
+  ],
+  "dependencies": {}
+}

@@ -1,0 +1,6 @@
+[wokwi]
+version = 1
+# Estacion 4 (remota). Abra esta carpeta en otra ventana de VS Code para simularla
+# al mismo tiempo que el gateway. Compile antes: pio run -e estacion4
+firmware = '../../.pio/build/estacion4/wokwi.bin'
+elf = '../../.pio/build/estacion4/firmware.elf'

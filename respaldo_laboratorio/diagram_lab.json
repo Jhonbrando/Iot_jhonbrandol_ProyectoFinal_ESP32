@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "author": "Edison Enriquez - Univalle",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-devkit-c-v4",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r1",
+      "top": 100,
+      "left": 220,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_rojo",
+      "top": 20,
+      "left": 233,
+      "attrs": {
+        "color": "red",
+        "label": "GPIO2"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r2",
+      "top": 100,
+      "left": 300,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led_verde",
+      "top": 20,
+      "left": 313,
+      "attrs": {
+        "color": "green",
+        "label": "GPIO4"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "boton",
+      "top": 250,
+      "left": 230,
+      "attrs": {
+        "color": "blue",
+        "label": "GPIO15",
+        "bounce": "0"
+      }
+    },
+    {
+      "type": "wokwi-potentiometer",
+      "id": "pot",
+      "top": 200,
+      "left": -200,
+      "attrs": {
+        "label": "GPIO34 ADC",
+        "value": "700"
+      }
+    }
+  ],
+  "connections": [
+    [
+      "esp:TX",
+      "$serialMonitor:RX",
+      "",
+      []
+    ],
+    [
+      "esp:RX",
+      "$serialMonitor:TX",
+      "",
+      []
+    ],
+    [
+      "esp:2",
+      "r1:2",
+      "red",
+      [
+        "h0"
+      ]
+    ],
+    [
+      "r1:1",
+      "led_rojo:A",
+      "red",
+      []
+    ],
+    [
+      "esp:4",
+      "r2:2",
+      "green",
+      [
+        "h0"
+      ]
+    ],
+    [
+      "r2:1",
+      "led_verde:A",
+      "green",
+      []
+    ],
+    [
+      "led_rojo:C",
+      "esp:GND.2",
+      "black",
+      [
+        "h-24",
+        "v-70"
+      ]
+    ],
+    [
+      "led_verde:C",
+      "esp:GND.2",
+      "black",
+      [
+        "h-24",
+        "v-70"
+      ]
+    ],
+    [
+      "esp:15",
+      "boton:1.l",
+      "blue",
+      [
+        "h0"
+      ]
+    ],
+    [
+      "boton:2.r",
+      "esp:GND.3",
+      "black",
+      [
+        "h12",
+        "v30",
+        "h-150"
+      ]
+    ],
+    [
+      "pot:VCC",
+      "esp:3V3",
+      "red",
+      [
+        "v20",
+        "*",
+        "h-45"
+      ]
+    ],
+    [
+      "pot:SIG",
+      "esp:34",
+      "orange",
+      [
+        "v30",
+        "*",
+        "h-32"
+      ]
+    ],
+    [
+      "pot:GND",
+      "esp:GND.1",
+      "black",
+      [
+        "v40",
+        "*",
+        "h-19"
+      ]
+    ]
+  ],
+  "dependencies": {}
+}
